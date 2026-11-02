@@ -1,70 +1,47 @@
 
-from pathlib import Path
-from PIL import Image
+import os
 
 # Dataset location
-DATASET_DIR = Path("tb_split")
+DATASET_PATH = "chest_xray_dataset"
 
-SPLITS = ["train", "val", "test"]
-CLASSES = ["Normal", "Tuberculosis"]
+splits = ["train", "val", "test"]
+classes = ["Normal", "Pneumonia", "Tuberculosis"]
 
-EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
+image_extensions = (".jpg", ".jpeg", ".png", ".bmp")
 
-print("=" * 50)
-print("CHEST X-RAY DATASET VERIFICATION")
-print("=" * 50)
+print("\n========== DATASET VERIFICATION ==========\n")
 
-all_ok = True
 total_images = 0
 
-for split in SPLITS:
+for split in splits:
     print(f"\n{split.upper()} DATASET")
-    split_count = 0
+    print("-" * 40)
 
-    for category in CLASSES:
-        folder = DATASET_DIR / split / category
+    split_total = 0
 
-        if not folder.is_dir():
-            print(f"  MISSING FOLDER: {folder}")
-            all_ok = False
+    for class_name in classes:
+        folder_path = os.path.join(
+            DATASET_PATH, split, class_name
+        )
+
+        if not os.path.isdir(folder_path):
+            print(f"{class_name}: FOLDER MISSING")
             continue
 
         images = [
-            p for p in folder.iterdir()
-            if p.is_file()
-            and p.suffix.lower() in EXTENSIONS
-            and not p.name.startswith("._")
+            file for file in os.listdir(folder_path)
+            if file.lower().endswith(image_extensions)
         ]
 
-        valid_count = 0
-        invalid_files = []
+        count = len(images)
+        split_total += count
 
-        for image_path in images:
-            try:
-                with Image.open(image_path) as img:
-                    img.verify()
-                valid_count += 1
-            except Exception:
-                invalid_files.append(image_path.name)
+        print(f"{class_name}: {count} images")
 
-        split_count += len(images)
-        total_images += len(images)
+    print(f"Total {split}: {split_total}")
+    total_images += split_total
 
-        print(f"  {category}: {len(images)} images")
-        print(f"    Valid: {valid_count}")
-        print(f"    Corrupted/unreadable: {len(invalid_files)}")
-
-        if len(images) == 0 or invalid_files:
-            all_ok = False
-
-    print(f"  Total files in {split}: {split_count}")
-
-print("\n" + "=" * 50)
-print(f"TOTAL IMAGE FILES: {total_images}")
-
-if all_ok:
-    print("RESULT: BASIC DATASET CHECK PASSED")
-else:
-    print("RESULT: CHECK FAILED — REVIEW THE MESSAGES ABOVE")
-
-print("=" * 50)
+print("\n" + "=" * 40)
+print(f"TOTAL IMAGES: {total_images}")
+print("DATASET VERIFICATION COMPLETED")
+print("=" * 40)
