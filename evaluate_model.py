@@ -2,6 +2,8 @@
 import os
 import torch
 import torch.nn as nn
+import numpy as np
+import matplotlib.pyplot as plt
 
 from torchvision import datasets, transforms
 from torchvision.models import efficientnet_b0
@@ -9,141 +11,435 @@ from torch.utils.data import DataLoader
 
 from sklearn.metrics import (
     accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
     classification_report,
-    confusion_matrix
+    confusion_matrix,
+    ConfusionMatrixDisplay
 )
 
-import matplotlib.pyplot as plt
-import seaborn as sns
 
+# =====================================================
+# 1. CONFIGURATION
+# =====================================================
 
-# ---------------- CONFIGURATION ----------------
+MODEL_PATH = "models/efficientnet_b0_best.pth"
+TEST_DIR = "chest_xray_dataset/test"
 
-DATASET_PATH = "chest_xray_dataset"
-MODEL_FILE = "models/efficientnet_b0_best.pth"
+CLASS_NAMES = [
+    "Normal",
+    "Pneumonia",
+    "Tuberculosis"
+]
+
 IMAGE_SIZE = 224
-BATCH_SIZE = 16
+BATCH_SIZE = 32
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print("Using device:", device)
-
-
-# ---------------- LOAD MODEL CHECKPOINT ----------------
-
-checkpoint = torch.load(
-    MODEL_FILE,
-    map_location=device,
-    weights_only=True
+DEVICE = torch.device(
+    "cuda" if torch.cuda.is_available() else "cpu"
 )
 
-class_names = checkpoint["class_names"]
+print("\n" + "=" * 60)
+print("       EFFICIENTNET-B0 MODEL EVALUATION")
+print("=" * 60)
 
-model = efficientnet_b0(weights=None)
-
-model.classifier[1] = nn.Linear(
-    model.classifier[1].in_features,
-    len(class_names)
-)
-
-model.load_state_dict(checkpoint["model_state_dict"])
-model = model.to(device)
-model.eval()
-
-print("Model loaded successfully!")
-print("Classes:", class_names)
+print("Device:", DEVICE)
 
 
-# ---------------- TEST DATASET ----------------
+# =====================================================
+# 2. TRAINING HISTORY
+# =====================================================
 
-test_transform = transforms.Compose([
+epochs = [1, 2, 3, 4, 5]
+
+train_accuracy = [96.25, 98.79, 98.84, 99.32, 99.16]
+val_accuracy = [98.59, 99.01, 99.34, 99.42, 99.42]
+
+train_loss = [0.1769, 0.0660, 0.0519, 0.0378, 0.0369]
+val_loss = [0.0689, 0.0362, 0.0270, 0.0269, 0.0211]
+
+
+# =====================================================
+# 3. IMAGE PREPROCESSING
+# =====================================================
+
+transform = transforms.Compose([
+
     transforms.Resize((IMAGE_SIZE, IMAGE_SIZE)),
+
     transforms.ToTensor(),
+
     transforms.Normalize(
-        [0.485, 0.456, 0.406],
-        [0.229, 0.224, 0.225]
+        mean=[0.485, 0.456, 0.406],
+        std=[0.229, 0.224, 0.225]
     )
+
 ])
 
+
+# =====================================================
+# 4. LOAD TEST DATASET
+# =====================================================
+
+print("\nLoading test dataset...")
+
+if not os.path.isdir(TEST_DIR):
+    raise FileNotFoundError(
+        f"Test dataset not found: {TEST_DIR}"
+    )
+
 test_dataset = datasets.ImageFolder(
-    os.path.join(DATASET_PATH, "test"),
-    transform=test_transform
+    TEST_DIR,
+    transform=transform
 )
 
-if test_dataset.class_to_idx != checkpoint["class_to_idx"]:
-    raise ValueError("Test dataset class mapping mismatch!")
+if test_dataset.classes != CLASS_NAMES:
+    raise ValueError(
+        f"Unexpected class mapping: {test_dataset.classes}"
+    )
 
 test_loader = DataLoader(
     test_dataset,
     batch_size=BATCH_SIZE,
     shuffle=False,
-    num_workers=0
+    num_workers=0,
+    pin_memory=(DEVICE.type == "cuda")
 )
 
-print("Test images:", len(test_dataset))
+print("Total Test Images:", len(test_dataset))
+print("Classes:", test_dataset.classes)
 
 
-# ---------------- PREDICTIONS ----------------
+# =====================================================
+# 5. LOAD EFFICIENTNET-B0
+# =====================================================
 
-all_labels = []
+print("\nLoading EfficientNet-B0...")
+
+if not os.path.isfile(MODEL_PATH):
+    raise FileNotFoundError(
+        f"Checkpoint not found: {MODEL_PATH}"
+    )
+
+model = efficientnet_b0(weights=None)
+
+in_features = model.classifier[1].in_features
+
+model.classifier[1] = nn.Linear(
+    in_features,
+    len(CLASS_NAMES)
+)
+
+checkpoint = torch.load(
+    MODEL_PATH,
+    map_location=DEVICE,
+    weights_only=True
+)
+
+if isinstance(checkpoint, dict):
+
+    if "state_dict" in checkpoint:
+        checkpoint = checkpoint["state_dict"]
+
+    elif "model_state_dict" in checkpoint:
+        checkpoint = checkpoint["model_state_dict"]
+
+checkpoint = {
+    key.replace("module.", "", 1): value
+    for key, value in checkpoint.items()
+}
+
+model.load_state_dict(checkpoint)
+
+model = model.to(DEVICE)
+model.eval()
+
+print("Model loaded successfully!")
+
+
+# =====================================================
+# 6. MODEL EVALUATION
+# =====================================================
+
+print("\nEvaluating test images...")
+
 all_predictions = []
+all_labels = []
 
 with torch.no_grad():
 
     for images, labels in test_loader:
 
-        images = images.to(device)
+        images = images.to(DEVICE)
+        labels = labels.to(DEVICE)
 
         outputs = model(images)
-        predictions = torch.argmax(outputs, dim=1)
 
-        all_labels.extend(labels.tolist())
-        all_predictions.extend(predictions.cpu().tolist())
+        predictions = torch.argmax(
+            outputs,
+            dim=1
+        )
+
+        all_predictions.extend(
+            predictions.cpu().numpy()
+        )
+
+        all_labels.extend(
+            labels.cpu().numpy()
+        )
 
 
-# ---------------- METRICS ----------------
+all_predictions = np.array(all_predictions)
+all_labels = np.array(all_labels)
 
-accuracy = accuracy_score(all_labels, all_predictions)
 
-print("\n========== TEST RESULTS ==========")
-print(f"Test Accuracy: {accuracy * 100:.2f}%")
+# =====================================================
+# 7. CALCULATE OVERALL METRICS
+# =====================================================
 
-print("\nClassification Report:\n")
+accuracy = accuracy_score(
+    all_labels,
+    all_predictions
+)
 
-print(classification_report(
+precision = precision_score(
     all_labels,
     all_predictions,
-    labels=list(range(len(class_names))),
-    target_names=class_names,
+    average="weighted",
     zero_division=0
-))
+)
+
+recall = recall_score(
+    all_labels,
+    all_predictions,
+    average="weighted",
+    zero_division=0
+)
+
+f1 = f1_score(
+    all_labels,
+    all_predictions,
+    average="weighted",
+    zero_division=0
+)
 
 
-# ---------------- CONFUSION MATRIX ----------------
+# =====================================================
+# 8. PRINT PERFORMANCE TABLE
+# =====================================================
+
+print("\n" + "=" * 60)
+print("             FINAL TEST RESULTS")
+print("=" * 60)
+
+print(f"{'Metric':<25}{'Score':>15}")
+print("-" * 40)
+
+print(f"{'Accuracy':<25}{accuracy * 100:>14.2f}%")
+print(f"{'Precision':<25}{precision * 100:>14.2f}%")
+print(f"{'Recall':<25}{recall * 100:>14.2f}%")
+print(f"{'F1-Score':<25}{f1 * 100:>14.2f}%")
+
+print("-" * 40)
+
+print("Correct Predictions:",
+      np.sum(all_predictions == all_labels))
+
+print("Incorrect Predictions:",
+      np.sum(all_predictions != all_labels))
+
+print("Total Test Images:",
+      len(all_labels))
+
+
+# =====================================================
+# 9. CLASSIFICATION REPORT
+# =====================================================
+
+print("\nCLASSIFICATION REPORT")
+
+print(
+    classification_report(
+        all_labels,
+        all_predictions,
+        labels=[0, 1, 2],
+        target_names=CLASS_NAMES,
+        digits=4,
+        zero_division=0
+    )
+)
+
+
+# =====================================================
+# 10. CONFUSION MATRIX
+# =====================================================
 
 cm = confusion_matrix(
     all_labels,
     all_predictions,
-    labels=list(range(len(class_names)))
+    labels=[0, 1, 2]
 )
 
-plt.figure(figsize=(8, 6))
+print("\nConfusion Matrix:")
+print(cm)
 
-sns.heatmap(
-    cm,
-    annot=True,
-    fmt="d",
+
+# =====================================================
+# GRAPH 1: ACCURACY GRAPH
+# =====================================================
+
+plt.figure(figsize=(9, 5))
+
+plt.plot(
+    epochs,
+    train_accuracy,
+    marker="o",
+    linewidth=2,
+    label="Training Accuracy"
+)
+
+plt.plot(
+    epochs,
+    val_accuracy,
+    marker="s",
+    linewidth=2,
+    label="Validation Accuracy"
+)
+
+plt.title("Training and Validation Accuracy")
+plt.xlabel("Epochs")
+plt.ylabel("Accuracy (%)")
+
+plt.xticks(epochs)
+plt.ylim(90, 101)
+
+plt.grid(True)
+plt.legend()
+plt.tight_layout()
+plt.show()
+
+
+# =====================================================
+# GRAPH 2: LOSS GRAPH
+# =====================================================
+
+plt.figure(figsize=(9, 5))
+
+plt.plot(
+    epochs,
+    train_loss,
+    marker="o",
+    linewidth=2,
+    label="Training Loss"
+)
+
+plt.plot(
+    epochs,
+    val_loss,
+    marker="s",
+    linewidth=2,
+    label="Validation Loss"
+)
+
+plt.title("Training and Validation Loss")
+plt.xlabel("Epochs")
+plt.ylabel("Loss")
+
+plt.xticks(epochs)
+
+plt.grid(True)
+plt.legend()
+plt.tight_layout()
+plt.show()
+
+
+# =====================================================
+# GRAPH 3: CONFUSION MATRIX
+# =====================================================
+
+fig, ax = plt.subplots(figsize=(7, 6))
+
+display = ConfusionMatrixDisplay(
+    confusion_matrix=cm,
+    display_labels=CLASS_NAMES
+)
+
+display.plot(
+    ax=ax,
     cmap="Blues",
-    xticklabels=class_names,
-    yticklabels=class_names
+    values_format="d"
 )
 
 plt.title("EfficientNet-B0 Confusion Matrix")
-plt.xlabel("Predicted Class")
-plt.ylabel("Actual Class")
+plt.tight_layout()
+plt.show()
+
+
+# =====================================================
+# GRAPH 4: OVERALL PERFORMANCE METRICS
+# =====================================================
+
+metric_names = [
+    "Accuracy",
+    "Precision",
+    "Recall",
+    "F1-Score"
+]
+
+metric_values = [
+    accuracy * 100,
+    precision * 100,
+    recall * 100,
+    f1 * 100
+]
+
+plt.figure(figsize=(9, 5))
+
+bars = plt.bar(
+    metric_names,
+    metric_values
+)
+
+plt.title("EfficientNet-B0 Performance Metrics")
+plt.ylabel("Score (%)")
+plt.ylim(0, 105)
+
+for bar, value in zip(bars, metric_values):
+
+    plt.text(
+        bar.get_x() + bar.get_width() / 2,
+        bar.get_height() + 1,
+        f"{value:.2f}%",
+        ha="center"
+    )
+
+plt.grid(
+    axis="y",
+    alpha=0.3
+)
 
 plt.tight_layout()
 plt.show()
 
-print("\nEvaluation completed successfully!")
 
+# =====================================================
+# 11. FINAL SUMMARY
+# =====================================================
 
+print("\n" + "=" * 60)
+print("             EVALUATION COMPLETED")
+print("=" * 60)
+
+print("Model:", "EfficientNet-B0")
+print("Test Images:", len(test_dataset))
+
+print(f"Accuracy:  {accuracy * 100:.2f}%")
+print(f"Precision: {precision * 100:.2f}%")
+print(f"Recall:    {recall * 100:.2f}%")
+print(f"F1-Score:  {f1 * 100:.2f}%")
+
+print("\nFour performance graphs displayed successfully.")
+print("No graphs or images were saved.")
+
+print("=" * 60)

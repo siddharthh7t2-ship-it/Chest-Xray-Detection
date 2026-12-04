@@ -1,74 +1,148 @@
-from pathlib import Path
-import random
-import matplotlib.pyplot as plt
-import numpy as np
-from PIL import Image
 
+import os
 import torch
+import numpy as np
+import matplotlib.pyplot as plt
+
+from PIL import Image
 from torchvision import transforms
+from tkinter import Tk, filedialog
 
-# Dataset location
-DATASET_DIR = Path("chest_xray_dataset")
 
-CLASSES = ["Normal", "Pneumonia", "Tuberculosis"]
+# =====================================
+# CONFIGURATION
+# =====================================
 
-# EfficientNet-B0 preprocessing
+OUTPUT_FOLDER = "processed_images"
+
+os.makedirs(OUTPUT_FOLDER, exist_ok=True)
+
+
+# =====================================
+# SELECT CHEST X-RAY IMAGE
+# =====================================
+
+root = Tk()
+root.withdraw()
+
+image_path = filedialog.askopenfilename(
+    title="Select Chest X-ray Image",
+    filetypes=[
+        ("Image files", "*.jpg *.jpeg *.png *.bmp")
+    ]
+)
+
+root.destroy()
+
+if not image_path:
+    print("No image selected.")
+    raise SystemExit
+
+
+# =====================================
+# LOAD ORIGINAL IMAGE
+# =====================================
+
+original_image = Image.open(image_path).convert("RGB")
+
+
+# =====================================
+# PREPROCESSING TRANSFORMATIONS
+# =====================================
+
 preprocess = transforms.Compose([
+
     transforms.Resize((224, 224)),
+
     transforms.ToTensor(),
+
     transforms.Normalize(
         mean=[0.485, 0.456, 0.406],
         std=[0.229, 0.224, 0.225]
     )
+
 ])
 
-# Reverse normalization for displaying the processed image
-def denormalize(tensor):
-    mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
-    std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
 
-    image = tensor.cpu() * std + mean
-    image = image.clamp(0, 1)
+# =====================================
+# APPLY PREPROCESSING
+# =====================================
 
-    return image.permute(1, 2, 0).numpy()
+processed_tensor = preprocess(original_image)
+
+print("\nIMAGE PREPROCESSING DETAILS")
+print("-" * 50)
+
+print("Original image size:", original_image.size)
+print("Processed image size:", (224, 224))
+print("Tensor shape:", tuple(processed_tensor.shape))
+print("Normalization: ImageNet Mean and Standard Deviation")
+
+print("\nPreprocessing completed successfully!")
 
 
-fig, axes = plt.subplots(3, 2, figsize=(10, 13))
+# =====================================
+# CREATE DISPLAY IMAGE
+# =====================================
 
-for row, class_name in enumerate(CLASSES):
+# Reverse normalization for visualization
+display_tensor = processed_tensor.clone()
 
-    folder = DATASET_DIR / "train" / class_name
+mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
+std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
 
-    images = list(folder.glob("*"))
+display_tensor = display_tensor * std + mean
 
-    if not images:
-        print("No images found:", folder)
-        continue
+display_tensor = torch.clamp(display_tensor, 0, 1)
 
-    image_path = random.choice(images)
+processed_image = transforms.ToPILImage()(display_tensor)
 
-    # Load original image
-    original = Image.open(image_path).convert("RGB")
 
-    # Apply preprocessing
-    processed = preprocess(original)
+# =====================================
+# DISPLAY ORIGINAL AND PROCESSED IMAGE
+# =====================================
 
-    # Display original image
-    axes[row, 0].imshow(original)
-    axes[row, 0].set_title(f"{class_name} - Before Preprocessing")
-    axes[row, 0].axis("off")
+plt.figure(figsize=(10, 5))
 
-    # Display processed image
-    processed_image = denormalize(processed)
+plt.subplot(1, 2, 1)
+plt.imshow(original_image)
+plt.title("Original Chest X-ray")
+plt.axis("off")
 
-    axes[row, 1].imshow(processed_image)
-    axes[row, 1].set_title(f"{class_name} - After Preprocessing")
-    axes[row, 1].axis("off")
-
-    print(f"\n{class_name}")
-    print("Original image size:", original.size)
-    print("Processed tensor shape:", processed.shape)
-    print("Tensor data type:", processed.dtype)
+plt.subplot(1, 2, 2)
+plt.imshow(processed_image)
+plt.title("Preprocessed X-ray (224 x 224)")
+plt.axis("off")
 
 plt.tight_layout()
 plt.show()
+
+
+# =====================================
+# SAVE PREPROCESSED IMAGE
+# =====================================
+
+filename = os.path.splitext(
+    os.path.basename(image_path)
+)[0]
+
+save_path = os.path.join(
+    OUTPUT_FOLDER,
+    filename + "_processed.png"
+)
+
+processed_image.save(save_path)
+
+# Save normalized tensor separately
+tensor_path = os.path.join(
+    OUTPUT_FOLDER,
+    filename + "_tensor.pt"
+)
+
+torch.save(processed_tensor, tensor_path)
+
+print("\nSaved files:")
+print("Processed image:", save_path)
+print("Normalized tensor:", tensor_path)
+
+print("\nIMAGE PREPROCESSING FINISHED")

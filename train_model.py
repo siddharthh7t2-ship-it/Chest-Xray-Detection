@@ -16,7 +16,7 @@ DATASET_PATH = "chest_xray_dataset"
 MODEL_PATH = "models"
 
 BATCH_SIZE = 8
-EPOCHS = 5
+EPOCHS = 1
 LEARNING_RATE = 0.001
 IMAGE_SIZE = 224
 
