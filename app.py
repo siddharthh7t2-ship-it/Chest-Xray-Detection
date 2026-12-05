@@ -319,15 +319,21 @@ def create_gradcam(model, input_tensor, target_class: int):
 
 
 def make_gradcam_images(original_rgb: Image.Image, cam: np.ndarray):
+    """Create the original image, colourized Grad-CAM heatmap and overlay."""
     base = np.asarray(
         original_rgb.resize((IMAGE_SIZE, IMAGE_SIZE)),
         dtype=np.float32,
     ) / 255.0
 
-    heatmap = plt.get_cmap("jet")(cam)[..., :3]
-    overlay = np.clip(0.60 * base + 0.40 * heatmap, 0, 1)
+    # Convert the normalized 2D activation map into an RGB jet heatmap.
+    # The previous version returned the raw 2D map, which Streamlit displayed
+    # in grayscale in the middle panel.
+    heatmap = plt.get_cmap("jet")(cam)[..., :3].astype(np.float32)
 
-    return base, cam, overlay
+    # Blend the colourized heatmap with the original X-ray.
+    overlay = np.clip(0.60 * base + 0.40 * heatmap, 0.0, 1.0)
+
+    return base, heatmap, overlay
 
 
 def make_text_report(result: dict) -> str:
@@ -791,7 +797,6 @@ elif page == "X-ray Analysis":
                     st.image(
                         result["heatmap"],
                         caption="Grad-CAM heatmap",
-                        clamp=True,
                         use_container_width=True,
                     )
                 with cam_col3:
