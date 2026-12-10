@@ -14,6 +14,8 @@ from __future__ import annotations
 import hashlib
 import html
 import io
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -48,7 +50,7 @@ except Exception:
     validate_uploaded_image = None
 
 st.set_page_config(
-    page_title="Chest X-Ray Analyser",
+    page_title="AI Chest X-ray Abnormality Detection",
     page_icon="🫁",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -147,10 +149,10 @@ except Exception:
     JET = plt.get_cmap("jet")
 
 NAV_ITEMS = [
-    ("Dashboard", "dashboard"),
+    ("Project Overview", "dashboard"),
     ("X-ray Analysis", "radiology"),
-    ("Scan History", "history"),
-    ("Model Information", "neurology"),
+    ("Analysis History", "history"),
+    ("Reports", "description"),
     ("About Project", "info"),
 ]
 
@@ -258,7 +260,7 @@ st.markdown(
     }
     .stApp { background: var(--cx-bg); color: var(--cx-text); }
     [data-testid="stHeader"] { background: transparent; }
-    #MainMenu, footer, [data-testid="stToolbar"] { visibility: hidden; height: 0; }
+    #MainMenu, footer { visibility: hidden; height: 0; }
 
     .block-container {
         max-width: 1280px;
@@ -316,7 +318,7 @@ st.markdown(
         background: var(--cx-elevated);
         color: var(--cx-text);
         border-color: transparent;
-        box-shadow: inset 3px 0 0 0 var(--cx-coral-light);
+        box-shadow: inset 3px 0 0 0 var(--cx-sky);
     }
     [data-testid="stSidebar"] .stButton > button[kind="primary"]:hover {
         background: var(--cx-elevated);
@@ -336,9 +338,9 @@ st.markdown(
         display: flex;
         align-items: center;
         justify-content: center;
-        color: var(--cx-coral-light);
-        background: rgba(103, 0, 27, 0.4);
-        border: 1px solid rgba(251, 113, 133, 0.3);
+        color: var(--cx-sky);
+        background: rgba(0, 102, 138, 0.2);
+        border: 1px solid rgba(56, 189, 248, 0.3);
         flex-shrink: 0;
     }
     .cx-brand-title {
@@ -672,6 +674,15 @@ st.markdown(
     [data-testid="stCheckbox"] label span { color: var(--cx-text); }
 
     [data-testid="stAlert"] { border-radius: 8px; }
+
+    @media (max-width: 768px) {
+        .block-container { padding: 20px 16px 40px; }
+        .cx-hero { padding: 24px 18px; }
+        .cx-hero-title { font-size: 26px; line-height: 1.25; }
+        .cx-kpi-value { font-size: 24px; }
+        .cx-stepbar { padding: 16px; gap: 8px; font-size: 12px; }
+        .cx-table th, .cx-table td { padding: 11px 10px; }
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -680,14 +691,20 @@ st.markdown(
 # ------------------------- SESSION STATE -------------------------
 
 for _key, _default in [
-    ("history", []),
+    ("history", None),
     ("result", None),
     ("last_upload_id", None),
-    ("page", "Dashboard"),
+    ("page", "Project Overview"),
     ("gate_cache", {}),
 ]:
     if _key not in st.session_state:
         st.session_state[_key] = _default
+
+st.session_state.page = {
+    "Dashboard": "Project Overview",
+    "Scan History": "Analysis History",
+    "Model Information": "About Project",
+}.get(st.session_state.page, st.session_state.page)
 
 
 # ------------------------- HELPERS -------------------------
@@ -699,6 +716,81 @@ def normalise_class_name(name: str) -> str:
 
 def model_available() -> bool:
     return MODEL_FILE.is_file()
+
+
+HISTORY_DB = APP_DIR / "pulmoai_history.sqlite3"
+
+
+def _connect_history_db():
+    connection = sqlite3.connect(HISTORY_DB, timeout=10)
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS analyses (
+            scan_id TEXT PRIMARY KEY,
+            timestamp TEXT NOT NULL,
+            file_name TEXT NOT NULL,
+            ood_status TEXT NOT NULL,
+            prediction TEXT NOT NULL,
+            confidence TEXT NOT NULL,
+            report_pdf BLOB
+        )"""
+    )
+    return connection
+
+
+def load_persisted_history():
+    with closing(_connect_history_db()) as connection, connection:
+        rows = connection.execute(
+            "SELECT scan_id, timestamp, file_name, ood_status, prediction, confidence "
+            "FROM analyses ORDER BY timestamp, scan_id"
+        ).fetchall()
+    return [
+        {
+            "Scan ID": row[0], "Timestamp": row[1], "File": row[2],
+            "OOD Status": row[3], "Prediction": row[4], "Confidence": row[5],
+            "Images": None,
+        }
+        for row in rows
+    ]
+
+
+def save_persisted_record(row, report_pdf=None):
+    with closing(_connect_history_db()) as connection, connection:
+        connection.execute(
+            """INSERT INTO analyses
+               (scan_id, timestamp, file_name, ood_status, prediction, confidence, report_pdf)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(scan_id) DO UPDATE SET
+                 timestamp=excluded.timestamp, file_name=excluded.file_name,
+                 ood_status=excluded.ood_status, prediction=excluded.prediction,
+                 confidence=excluded.confidence,
+                 report_pdf=COALESCE(excluded.report_pdf, analyses.report_pdf)""",
+            (
+                row.get("Scan ID", ""), row.get("Timestamp", ""), row.get("File", ""),
+                row.get("OOD Status", ""), row.get("Prediction", "—"),
+                row.get("Confidence", "—"), sqlite3.Binary(report_pdf) if report_pdf else None,
+            ),
+        )
+
+
+def load_persisted_reports():
+    with closing(_connect_history_db()) as connection, connection:
+        return connection.execute(
+            "SELECT scan_id, timestamp, file_name, prediction, confidence, report_pdf "
+            "FROM analyses WHERE report_pdf IS NOT NULL ORDER BY timestamp DESC, scan_id DESC"
+        ).fetchall()
+
+
+def clear_persisted_history():
+    with closing(_connect_history_db()) as connection, connection:
+        connection.execute("DELETE FROM analyses")
+
+
+if st.session_state.history is None:
+    try:
+        st.session_state.history = load_persisted_history()
+    except sqlite3.Error as error:
+        st.session_state.history = []
+        st.error(f"Analysis history could not be loaded from local storage: {error}")
 
 
 def badge(text: str, kind: str = "success") -> str:
@@ -1222,8 +1314,8 @@ with st.sidebar:
             </svg>
           </div>
           <div>
-            <div class="cx-brand-title">CHEST X-RAY</div>
-            <div class="cx-brand-sub">CHEST X-RAY ANALYSIS</div>
+            <div class="cx-brand-title">CXR AI</div>
+            <div class="cx-brand-sub">CHEST X-RAY RESEARCH</div>
           </div>
         </div>
         <p class="cx-nav-label">WORKSPACE</p>
@@ -1232,10 +1324,10 @@ with st.sidebar:
     )
 
     glyphs = {
-        "Dashboard": "▦",
+        "Project Overview": "▦",
         "X-ray Analysis": "◉",
-        "Scan History": "◷",
-        "Model Information": "◈",
+        "Analysis History": "◷",
+        "Reports": "▤",
         "About Project": "ⓘ",
     }
     for _item, _icon in NAV_ITEMS:
@@ -1243,7 +1335,7 @@ with st.sidebar:
             f"{glyphs.get(_item, '•')}   {_item}",
             key=f"nav-{_item}",
             type="primary" if st.session_state.page == _item else "secondary",
-            use_container_width=True,
+            width="stretch",
         ):
             st.session_state.page = _item
             st.rerun()
@@ -1278,7 +1370,7 @@ page = st.session_state.page
 # DASHBOARD
 # ============================================================
 
-if page == "Dashboard":
+if page == "Project Overview":
     st.markdown(
         """
         <section class="cx-hero">
@@ -1289,15 +1381,26 @@ if page == "Dashboard":
             </svg>
           </div>
           <p class="cx-hero-kicker">AUTOMATED CHEST X-RAY IMAGE QUALITY DETECTION &amp; LUNG ABNORMALITY LOCALISATION</p>
-          <h1 class="cx-hero-title">Chest X-ray Analysis Dashboard</h1>
+          <h1 class="cx-hero-title">AI Chest X-ray Abnormality Detection</h1>
           <p class="cx-hero-copy">
-            Automated chest X-ray quality screening and lung abnormality localization using
-            EfficientNet-B0 and Grad-CAM.
+            An academic research prototype for three-class chest X-ray screening with
+            EfficientNet-B0 and Grad-CAM explanations.
           </p>
         </section>
         """,
         unsafe_allow_html=True,
     )
+
+    action_col, _ = st.columns([2, 7])
+    with action_col:
+        if st.button(
+            "Open X-ray Analysis",
+            type="primary",
+            width="stretch",
+            key="overview_open_analysis",
+        ):
+            st.session_state.page = "X-ray Analysis"
+            st.rerun()
 
     history = st.session_state.history
     total = len(history)
@@ -1305,7 +1408,7 @@ if page == "Dashboard":
     pneumonia = sum(normalise_class_name(x.get("Prediction", "")) == "Pneumonia" for x in history)
     tb = sum(normalise_class_name(x.get("Prediction", "")) == "Tuberculosis" for x in history)
 
-    st.markdown('<h2 class="cx-section">Analysis Overview</h2>', unsafe_allow_html=True)
+    st.markdown('<h2 class="cx-section">Persisted Analysis Summary</h2>', unsafe_allow_html=True)
     k1, k2, k3, k4 = st.columns(4, gap="medium")
     with k1:
         metric_card("Total analyses", total, "analytics", "#38BDF8")
@@ -1342,9 +1445,6 @@ if page == "Dashboard":
             "</div>",
             unsafe_allow_html=True,
         )
-        if st.button("Open X-ray Analysis", type="primary"):
-            st.session_state.page = "X-ray Analysis"
-            st.rerun()
 
     if not model_available():
         st.error(
@@ -1393,6 +1493,7 @@ elif page == "X-ray Analysis":
             uploaded_file = st.file_uploader(
                 "Drop chest X-ray image or click to browse",
                 type=["jpg", "jpeg", "png"],
+                help="JPG or PNG chest X-ray. Maximum file size: 15 MB.",
                 label_visibility="collapsed",
                 key="xray_uploader",
             )
@@ -1443,7 +1544,22 @@ elif page == "X-ray Analysis":
                 original_image = Image.open(io.BytesIO(uploaded_bytes))
                 original_image.load()
                 original_image = ImageOps.exif_transpose(original_image)
-                rgb_image, _, input_tensor, metadata = preprocess_image(original_image)
+                rgb_image, resized_image, input_tensor, metadata = preprocess_image(original_image)
+
+                with st.container(border=True):
+                    st.markdown(
+                        '<p class="cx-kicker">IMAGE PREPARATION</p>'
+                        '<p class="cx-title-sm" style="margin-bottom:12px">Original vs model input</p>',
+                        unsafe_allow_html=True,
+                    )
+                    original_col, processed_col = st.columns(2, gap="small")
+                    with original_col:
+                        st.image(original_image, caption="Uploaded image", width="stretch")
+                    with processed_col:
+                        st.image(resized_image, caption="224 × 224 RGB", width="stretch")
+                    st.caption(
+                        "The displayed resized image is the model’s RGB input before ImageNet normalization."
+                    )
 
                 # Domain gate, cached per upload so widget reruns do not repeat it.
                 gate_cache = st.session_state.gate_cache
@@ -1519,21 +1635,24 @@ elif page == "X-ray Analysis":
                         "Please upload a chest X-ray."
                     )
                     if not any(
-                        row.get("_upload_id") == upload_id
+                        row.get("_upload_id") == upload_id or row.get("Scan ID") == scan_id(upload_id)
                         for row in st.session_state.history
                     ):
-                        st.session_state.history = st.session_state.history + [
-                            {
-                                "Scan ID": scan_id(upload_id),
-                                "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                                "File": uploaded_file.name,
-                                "OOD Status": "OOD / Rejected",
-                                "Prediction": "—",
-                                "Confidence": "—",
-                                "Images": None,
-                                "_upload_id": upload_id,
-                            }
-                        ]
+                        rejected_entry = {
+                            "Scan ID": scan_id(upload_id),
+                            "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "File": uploaded_file.name,
+                            "OOD Status": "OOD / Rejected",
+                            "Prediction": "—",
+                            "Confidence": "—",
+                            "Images": None,
+                            "_upload_id": upload_id,
+                        }
+                        st.session_state.history = st.session_state.history + [rejected_entry]
+                        try:
+                            save_persisted_record(rejected_entry)
+                        except sqlite3.Error as error:
+                            st.warning(f"This rejected upload could not be saved to history: {error}")
                 else:
                     # Analyze action
                     with st.container(border=True):
@@ -1553,7 +1672,7 @@ elif page == "X-ray Analysis":
                             analyze = st.button(
                                 "Analyze X-ray",
                                 type="primary",
-                                use_container_width=True,
+                                width="stretch",
                             )
 
                         if analyze:
@@ -1608,7 +1727,12 @@ elif page == "X-ray Analysis":
                                     st.session_state.history = [
                                         row for row in st.session_state.history
                                         if row.get("_upload_id") != upload_id
+                                        and row.get("Scan ID") != result["scan_id"]
                                     ] + [entry]
+                                    try:
+                                        save_persisted_record(entry, result.get("pdf"))
+                                    except sqlite3.Error as error:
+                                        st.warning(f"The prediction is ready, but it could not be saved to persistent history: {error}")
                             except FileNotFoundError as error:
                                 st.error(str(error))
                             except Exception as error:
@@ -1663,7 +1787,7 @@ elif page == "X-ray Analysis":
                                     },
                                 ]
                             ),
-                            use_container_width=True,
+                            width="stretch",
                             hide_index=True,
                         )
                         if metadata["colourfulness"] > 12:
@@ -1704,7 +1828,7 @@ elif page == "X-ray Analysis":
                         shown = current["base"]
                     st.image(
                         shown,
-                        use_container_width=True,
+                        width="stretch",
                         caption=None,
                     )
                     st.markdown(
@@ -1723,7 +1847,7 @@ elif page == "X-ray Analysis":
                         unsafe_allow_html=True,
                     )
                 else:
-                    st.image(rgb_image, use_container_width=True)
+                    st.image(rgb_image, width="stretch")
                     st.caption("Radiograph loaded. Run the analysis to generate the Grad-CAM overlay.")
             else:
                 st.markdown(
@@ -1772,7 +1896,7 @@ elif page == "X-ray Analysis":
                             data=current["pdf"],
                             file_name="Chest_Xray_Analysis_Report.pdf",
                             mime="application/pdf",
-                            use_container_width=True,
+                            width="stretch",
                         )
                 with dl2:
                     st.download_button(
@@ -1780,26 +1904,26 @@ elif page == "X-ray Analysis":
                         data=current["txt"],
                         file_name="Chest_Xray_Analysis_Report.txt",
                         mime="text/plain",
-                        use_container_width=True,
+                        width="stretch",
                     )
 
     footer_note()
 
 
 # ============================================================
-# SCAN HISTORY
+# ANALYSIS HISTORY
 # ============================================================
 
-elif page == "Scan History":
+elif page == "Analysis History":
     header_left, header_right = st.columns([7, 3], gap="medium")
     with header_left:
         page_header(
             "SCREENING LOGS",
-            "Scan History",
-            "Record of processed radiographs, domain gate outcomes and Grad-CAM heatmaps for this session.",
+            "Analysis History",
+            "Persisted prediction records and domain gate outcomes. Image overlays remain available during the current session.",
         )
     with header_right:
-        if st.button("New Scan Analysis", type="primary", use_container_width=True):
+        if st.button("New X-ray Analysis", type="primary", width="stretch"):
             st.session_state.page = "X-ray Analysis"
             st.rerun()
 
@@ -1860,7 +1984,7 @@ elif page == "Scan History":
                     shown = np.clip(0.6 * base + 0.4 * heat, 0, 1) if show_history_overlay else base
                     v1, v2 = st.columns([1, 1])
                     with v1:
-                        st.image(shown, use_container_width=True, caption="Grad-CAM overlay")
+                        st.image(shown, width="stretch", caption="Grad-CAM overlay")
                     with v2:
                         st.markdown(
                             f'<div class="cx-note"><div style="font-weight:600;color:#F8FAFC;margin-bottom:6px">'
@@ -1881,17 +2005,62 @@ elif page == "Scan History":
             st.download_button(
                 "Export history CSV",
                 data=csv_data,
-                file_name="Chest_Xray_Scan_History.csv",
+                file_name="AI_Chest_Xray_Analysis_History.csv",
                 mime="text/csv",
             )
         with a2:
-            if st.button("Clear session history", use_container_width=True):
+            if st.button("Clear saved history", width="stretch"):
+                try:
+                    clear_persisted_history()
+                except sqlite3.Error as error:
+                    st.error(f"Persistent history could not be cleared: {error}")
+                    st.stop()
                 st.session_state.history = []
                 st.session_state.result = None
                 st.session_state.last_upload_id = None
                 st.session_state.gate_cache = {}
                 st.rerun()
 
+    footer_note()
+
+
+# ============================================================
+# REPORTS
+# ============================================================
+
+elif page == "Reports":
+    page_header(
+        "SAVED DOCUMENTS",
+        "Reports",
+        "Download PDF reports generated from completed model predictions.",
+    )
+    try:
+        reports = load_persisted_reports()
+    except sqlite3.Error as error:
+        reports = []
+        st.error(f"Saved reports could not be loaded: {error}")
+
+    if not reports:
+        st.info("No saved PDF reports yet. Complete an X-ray analysis to generate a report.")
+        if st.button("Start X-ray Analysis", type="primary"):
+            st.session_state.page = "X-ray Analysis"
+            st.rerun()
+    else:
+        for scan, timestamp, filename, prediction, confidence, pdf_data in reports:
+            with st.container(border=True):
+                left, right = st.columns([7, 3])
+                with left:
+                    st.markdown(f"**{html.escape(scan)} · {html.escape(prediction)}**")
+                    st.caption(f"{timestamp} · {html.escape(filename)} · Confidence {confidence}")
+                with right:
+                    st.download_button(
+                        "Download PDF",
+                        data=bytes(pdf_data),
+                        file_name=f"{scan}_Report.pdf",
+                        mime="application/pdf",
+                        key=f"report-{scan}",
+                        width="stretch",
+                    )
     footer_note()
 
 
@@ -2073,3 +2242,4 @@ elif page == "About Project":
     )
 
     footer_note()
+

@@ -1,10 +1,10 @@
-PULMOAI - EFFICIENTNET-B0 EVALUATION
+CHEST X-RAY DETECTION - EFFICIENTNET-B0 EVALUATION
 ------------------------------------
 Test images: 1016
-Accuracy: 99.21%
-Precision: 99.21%
-Recall: 99.21%
-F1 Score: 99.21%
+Accuracy: 99.92%
+Precision: 99.95%
+Recall: 99.92%
+F1 Score: 99.93%
 
 Confusion Matrix:
 [[522   1   2]
